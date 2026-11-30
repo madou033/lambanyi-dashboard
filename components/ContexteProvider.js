@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
-import { avecLectureCommune, contexteDepuisProfil } from '@/lib/contexte';
+import { avecLectureCommune, contexteDepuisProfil, refusAcces } from '@/lib/contexte';
 
 const ContexteReact = createContext({ ctx: null, profil: null, setLectureCommune: function () {} });
 
@@ -36,9 +36,12 @@ export function ContexteProvider({ children }) {
         router.push('/login');
         return;
       }
+      // `actif` est lu ici aussi : un compte desactive pendant la session
+      // doit perdre la main a la prochaine ouverture, pas au prochain
+      // changement de mot de passe.
       const { data: profilCharge } = await supabase
         .from('profils')
-        .select('id, nom_complet, role, commune_id, pme_id, communes(nom, code), pme(nom)')
+        .select('id, nom_complet, role, actif, commune_id, pme_id, communes(nom, code), pme(nom)')
         .eq('id', userId)
         .single();
       if (!annule) setProfil(profilCharge);
@@ -71,12 +74,33 @@ export function ContexteProvider({ children }) {
     [communeParam, profil?.role],
   );
 
+  // Le refus se calcule pendant le rendu, et c'est une valeur : c'est ce
+  // qui permet au `useMemo` ci-dessous de ne jamais appeler une fonction
+  // qui leve.
+  const refus = profil ? refusAcces(profil) : null;
+
+  useEffect(
+    function () {
+      if (!refus) return undefined;
+      let annule = false;
+      async function sortir() {
+        await supabase.auth.signOut();
+        if (!annule) router.replace(`/login?refus=${encodeURIComponent(refus)}`);
+      }
+      sortir();
+      return function () {
+        annule = true;
+      };
+    },
+    [refus, router],
+  );
+
   const ctx = useMemo(function () {
-    if (!profil) return null;
+    if (!profil || refus) return null;
     const base = contexteDepuisProfil(profil);
     if (base.niveau !== 'region' || !lectureCommune?.id) return base;
     return avecLectureCommune(base, lectureCommune.id);
-  }, [profil, lectureCommune]);
+  }, [profil, refus, lectureCommune]);
 
   const setLectureCommune = useCallback(function (communeId) {
     const params = new URLSearchParams(searchParams.toString());

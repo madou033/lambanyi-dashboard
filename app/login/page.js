@@ -1,22 +1,29 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
-import { ROLES_DASHBOARD, contexteDepuisProfil } from '@/lib/contexte';
+import { accueilDuProfil, messageRefus, refusAcces } from '@/lib/contexte';
 import { Btn, Champ, cn } from '@/components/ui';
 import { IconMarque } from '@/components/icons';
 
-const ROLES_AUTORISES = ROLES_DASHBOARD;
-
-export default function LoginPage() {
+function Connexion() {
   const router = useRouter();
+  const parametres = useSearchParams();
   const [email, setEmail] = useState('');
   const [motDePasse, setMotDePasse] = useState('');
   const [erreur, setErreur] = useState(null);
+  const [tentative, setTentative] = useState(false);
   const [chargement, setChargement] = useState(false);
 
+  // Le refus venu du shell, s'il y en a un. Il s'efface a la premiere
+  // tentative : une fois qu'on a ressaisi, c'est le resultat de la saisie
+  // qui compte, pas la raison de l'ejection precedente.
+  const refusUrl = parametres.get('refus');
+  const erreurAffichee = erreur ?? (tentative ? null : refusUrl ? messageRefus(refusUrl) : null);
+
   async function seConnecter() {
+    setTentative(true);
     setErreur(null);
     setChargement(true);
 
@@ -31,28 +38,26 @@ export default function LoginPage() {
       return;
     }
 
+    // `actif` fait partie de la lecture : sans lui, un compte désactivé
+    // entrait. L'ancrage aussi — un admin sans commune n'est pas un admin
+    // de toutes les communes, c'est un compte mal configuré.
     const { data: profil } = await supabase
       .from('profils')
-      .select('role, commune_id, pme_id')
+      .select('role, actif, commune_id, pme_id')
       .eq('id', data.user.id)
       .single();
 
-    if (!profil || !ROLES_AUTORISES.includes(profil.role)) {
+    const refus = refusAcces(profil);
+    if (refus) {
+      // On referme la session : laisser un jeton valide à quelqu'un qu'on
+      // vient de refuser, c'est lui laisser la porte de derrière.
       await supabase.auth.signOut();
-      setErreur('Accès réservé au pilotage (région, commune ou PME).');
-      setChargement(false);
-      return;
-    }
-    try {
-      contexteDepuisProfil(profil);
-    } catch {
-      await supabase.auth.signOut();
-      setErreur('Accès réservé au pilotage (région, commune ou PME).');
+      setErreur(messageRefus(refus));
       setChargement(false);
       return;
     }
 
-    router.push('/dashboard');
+    router.push(accueilDuProfil(profil));
   }
 
   function surTouche(e) {
@@ -130,12 +135,12 @@ export default function LoginPage() {
             Réservé aux comptes de pilotage région, commune et PME.
           </p>
 
-          {erreur ? (
+          {erreurAffichee ? (
             <div
               role="alert"
               className="mb-5 rounded-xl border border-[color-mix(in_srgb,var(--lp-red)_45%,transparent)] bg-[color-mix(in_srgb,var(--lp-red)_14%,transparent)] px-4 py-3 text-[12.5px] text-txt"
             >
-              {erreur}
+              {erreurAffichee}
             </div>
           ) : null}
 
@@ -192,5 +197,18 @@ export default function LoginPage() {
         </div>
       </section>
     </main>
+  );
+}
+
+/**
+ * `useSearchParams` demande une frontiere Suspense : sans elle, Next bascule
+ * la page de connexion en rendu dynamique alors qu'elle n'a aucune raison de
+ * l'etre.
+ */
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <Connexion />
+    </Suspense>
   );
 }
