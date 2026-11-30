@@ -242,6 +242,17 @@
   }
 }
 
+/* Avance du tableau courant sur le panneau d'affichage public (`/panneau`).
+   La durée est passée par la page, qui est seule à connaître son cycle. */
+@keyframes lp-panneau-progression {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
 .lp-rise {
   animation: lp-rise 0.45s ease-out both;
 }

@@ -112,5 +112,37 @@ for (const [nom, p] of THEMES) {
   ligne(`nav-muted sur nav2`, contraste(p['nav-muted'], p.nav2));
 }
 
+/* -- Panneau d'affichage public -------------------------------------- */
+
+/*
+ * `/panneau` couvre tout l'écran du vert forêt de la marque et porte
+ * `data-theme="dark"` en propre. La raison est ici, et elle se mesure : les
+ * accents du thème CLAIR sont foncés (`green #376249`), et foncé sur forêt
+ * ne se lit pas. Le panneau force donc le thème sombre, dont les accents
+ * sont clairs. On ne vérifie que cette palette — la seule qu'il affiche.
+ */
+const sombre = palette('[data-theme="dark"] {');
+console.log('\n════ PANNEAU (toujours sombre, surface nav) ════');
+console.log('— chiffre vedette : accent sur le vert forêt');
+for (const a of ['green', 'gold', 'teal', 'blue', 'red']) {
+  ligne(`text-${a} sur nav`, contraste(sombre[a], sombre.nav));
+}
+/*
+ * La pastille du pictogramme n'a volontairement pas d'aplat. La mesure qui
+ * suit explique pourquoi : sur le vert forêt, une teinte à 15 % sous un
+ * pictogramme vert ne sépare plus rien. On la garde affichée, en information,
+ * pour que personne ne « rétablisse » l'aplat des badges sans voir le prix.
+ */
+console.log('— pourquoi la pastille du panneau n’a pas d’aplat (information)');
+for (const a of ['green', 'gold', 'teal', 'blue']) {
+  const avec = contraste(sombre[a], melange(sombre[a], 15, sombre.nav));
+  const sans = contraste(sombre[a], sombre.nav);
+  const verdict = avec >= SEUIL ? 'ok' : 'sous le seuil';
+  console.log(
+    `  ${`${a} : aplat 15 %`.padEnd(34)} ${avec.toFixed(2).padStart(6)}  ${verdict}` +
+      `   → sans aplat ${sans.toFixed(2)}`,
+  );
+}
+
 console.log(`\n${echecs === 0 ? '✓ 0 échec' : `✗ ${echecs} échec(s)`} — seuil ${SEUIL}:1`);
 process.exit(echecs === 0 ? 0 : 1);
