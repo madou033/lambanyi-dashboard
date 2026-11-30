@@ -9,6 +9,7 @@ import {
   Badge,
   BandeauErreur,
   Bloc,
+  Chip,
   Compteur,
   PageHeader,
   BadgeStatut,
@@ -19,7 +20,8 @@ import {
   nombre,
   tonStatut,
 } from '@/components/ui';
-import { BarreEmpilee, BarresActivite, BarresReparties, Donut, Jauge } from '@/components/graphes';
+import { BarreEmpilee, BarresReparties, Donut, Jauge } from '@/components/graphes';
+import { CourbesActivite, TableauActivite } from '@/components/courbes';
 import { ICONES_ACTION, SECTIONS_NAV } from '@/lib/navigation';
 import { IconAlerte, IconCamion } from '@/components/icons';
 import { estEnRetard } from '@/lib/signalements';
@@ -39,12 +41,52 @@ function comptesParHeure(dates, heures) {
   return buckets;
 }
 
-function etiquettesHeures(heures) {
-  const courante = new Date().getHours();
-  return Array.from({ length: heures }, function (_, i) {
-    const h = (courante - (heures - 1 - i) + heures * 24) % 24;
-    return `${String(h).padStart(2, '0')}h`;
-  });
+/**
+ * Les périodes offertes sous le graphe d'activité.
+ *
+ * Chacune demande à la base une grille : `tranches` points de `pas` minutes.
+ * Le pas suit la fenêtre. Quatre-vingt-dix jours en tranches horaires feraient
+ * deux mille points illisibles ; sept jours en tranches journalières n'en
+ * feraient que sept, trop grossiers pour qu'une tendance s'y voie.
+ */
+const PERIODES = [
+  { cle: '24h', label: '24 h', titre: 'des dernières 24 heures', tranches: 24, pas: 60, etiquette: 4 },
+  { cle: '7j', label: '7 j', titre: 'des 7 derniers jours', tranches: 28, pas: 360, etiquette: 4 },
+  { cle: '30j', label: '30 j', titre: 'des 30 derniers jours', tranches: 30, pas: 1440, etiquette: 5 },
+  { cle: '90j', label: '90 j', titre: 'des 90 derniers jours', tranches: 45, pas: 2880, etiquette: 6 },
+];
+
+/**
+ * Les deux libellés d'une tranche : celui de l'axe, court, et celui du survol,
+ * qui doit pouvoir se lire seul. Une tranche de plusieurs jours annonce ses
+ * deux bornes — « 12 oct. » seul laisserait croire à une journée.
+ */
+function libellesTranche(iso, pasMinutes) {
+  const debut = new Date(iso);
+  const jour = debut.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+  const heure = `${String(debut.getHours()).padStart(2, '0')}h`;
+
+  if (pasMinutes < 1440) {
+    const date = debut.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+    return {
+      court: pasMinutes < 360 ? heure : `${jour} ${heure}`,
+      long: `${date}, ${heure}`,
+    };
+  }
+
+  const complet = { day: 'numeric', month: 'long' };
+  if (pasMinutes === 1440) {
+    return {
+      court: jour,
+      long: debut.toLocaleDateString('fr-FR', { weekday: 'long', ...complet }),
+    };
+  }
+
+  const derniere = new Date(debut.getTime() + (pasMinutes - 1440) * 60_000);
+  return {
+    court: jour,
+    long: `Du ${debut.toLocaleDateString('fr-FR', complet)} au ${derniere.toLocaleDateString('fr-FR', complet)}`,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -187,6 +229,12 @@ export default function VueDEnsemble() {
   const [erreur, setErreur] = useState(null);
   const [rechargement, setRechargement] = useState(0);
   const [dateLongue, setDateLongue] = useState('');
+  const [periode, setPeriode] = useState('24h');
+  // La courbe garde sa période d'origine : tant que la nouvelle n'est pas
+  // arrivée, l'ancienne reste à l'écran, estompée. Pas de squelette, pas de
+  // saut de mise en page — et `enAttente` se déduit, sans état de plus.
+  const [activite, setActivite] = useState(null);
+  const [chiffres, setChiffres] = useState(false);
 
   // Rendue après montage : le serveur et le client n'ont pas la même heure.
   useEffect(function () {
@@ -204,6 +252,52 @@ export default function VueDEnsemble() {
       window.clearTimeout(id);
     };
   }, []);
+
+  // L'activité du graphe se demande à part : la base l'agrège par tranche,
+  // et rend la courbe toute faite. Ramener les lignes brutes ne tient pas —
+  // PostgREST plafonne à mille par réponse, et la base en compte vingt-deux
+  // mille sur trois mois.
+  useEffect(
+    function () {
+      let annule = false;
+      const reglage = PERIODES.find(function (p) {
+        return p.cle === periode;
+      });
+
+      async function charger() {
+        const communeId = ctx?.lectureCommuneId || ctx?.communeId || null;
+        let quartierIds = null;
+        if (ctx?.niveau === 'pme' && ctx.pmeId) {
+          const perimetre = await supabase
+            .from('pme_quartiers')
+            .select('quartier_id')
+            .eq('pme_id', ctx.pmeId);
+          if (annule) return;
+          quartierIds = (perimetre.data || []).map(function (ligne) {
+            return ligne.quartier_id;
+          });
+        }
+        const r = await supabase.rpc('activite_recente', {
+          p_commune_id: communeId,
+          p_quartier_ids: communeId ? null : quartierIds,
+          p_tranches: reglage.tranches,
+          p_pas_minutes: reglage.pas,
+        });
+        if (annule) return;
+        if (r.error) {
+          setErreur(`Impossible de charger l'activité : ${r.error.message}`);
+          return;
+        }
+        setActivite({ cle: reglage.cle, pas: reglage.pas, etiquette: reglage.etiquette, lignes: r.data || [] });
+      }
+
+      charger();
+      return function () {
+        annule = true;
+      };
+    },
+    [ctx, periode, rechargement],
+  );
 
   useEffect(
     function () {
@@ -430,7 +524,32 @@ export default function VueDEnsemble() {
   const tauxCouverture = d && d.menages > 0 ? (d.menagesSoldes / d.menages) * 100 : 0;
   const partAbonnes = d && d.menages > 0 ? Math.round((d.abonnementsActifs / d.menages) * 100) : 0;
 
-  const heures24 = etiquettesHeures(24);
+  const periodeAffichee =
+    PERIODES.find(function (p) {
+      return p.cle === (activite ? activite.cle : periode);
+    }) || PERIODES[0];
+  // L'écran montre encore la période précédente tant que la nouvelle charge.
+  const activiteEnAttente = !activite || activite.cle !== periode;
+  const pointsActivite = (activite ? activite.lignes : []).map(function (ligne) {
+    return libellesTranche(ligne.debut, activite.pas);
+  });
+  const seriesActivite = [
+    {
+      label: 'Passages',
+      couleur: 'var(--lp-teal)',
+      valeurs: (activite ? activite.lignes : []).map(function (l) {
+        return l.passages;
+      }),
+    },
+    {
+      label: 'Signalements',
+      couleur: 'var(--lp-red)',
+      valeurs: (activite ? activite.lignes : []).map(function (l) {
+        return l.signalements;
+      }),
+    },
+  ];
+
   const passagesParHeure = comptesParHeure(
     passages.map(function (p) {
       return p.created_at;
@@ -447,13 +566,6 @@ export default function VueDEnsemble() {
   const spark = function (valeurs) {
     return valeurs.slice(-12);
   };
-
-  const passages24h = passagesParHeure.reduce(function (s, n) {
-    return s + n;
-  }, 0);
-  const signalements24h = signalementsParHeure.reduce(function (s, n) {
-    return s + n;
-  }, 0);
 
   const parType = TYPES_SIGNALEMENT.map(function (t) {
     return {
@@ -638,22 +750,60 @@ export default function VueDEnsemble() {
       <div className="grid items-start gap-x-10 gap-y-9 xl:grid-cols-12">
         <div className="xl:col-span-8">
           <Bloc
-            titre="Activité des dernières 24 heures"
+            titre={`Activité ${periodeAffichee.titre}`}
             delai={120}
             extra={
-              <span className="font-mono text-[10px] text-muted2 tabular-nums">
-                {passages24h} passages · {signalements24h} signalements (24 h)
-              </span>
+              <div className="flex items-center gap-0.5">
+                {PERIODES.map(function (p) {
+                  return (
+                    <Chip
+                      key={p.cle}
+                      actif={p.cle === periode}
+                      onClick={function () {
+                        setPeriode(p.cle);
+                      }}
+                    >
+                      {p.label}
+                    </Chip>
+                  );
+                })}
+              </div>
             }
           >
-            <BarresActivite
-              etiquettes={heures24}
-              uniteVide="Aucun passage ni signalement dans les 24 dernières heures"
-              series={[
-                { label: 'Passages', couleur: 'var(--lp-teal)', valeurs: passagesParHeure },
-                { label: 'Signalements', couleur: 'var(--lp-red)', valeurs: signalementsParHeure },
-              ]}
-            />
+            {activite ? (
+              <>
+                <CourbesActivite
+                  series={seriesActivite}
+                  points={pointsActivite}
+                  pasEtiquette={activite.etiquette}
+                  enAttente={activiteEnAttente}
+                  uniteVide={`Aucun passage ni signalement ${periodeAffichee.titre}`}
+                />
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={function () {
+                      setChiffres(function (v) {
+                        return !v;
+                      });
+                    }}
+                    aria-expanded={chiffres}
+                    className="cursor-pointer rounded-lg px-2 py-1 text-[10.5px] text-muted outline-none transition-colors hover:bg-panel2 hover:text-txt focus-visible:ring-2 focus-visible:ring-blue"
+                  >
+                    {chiffres ? 'Masquer les chiffres' : 'Voir les chiffres'}
+                  </button>
+                </div>
+                {chiffres ? (
+                  <div className="mt-2">
+                    <TableauActivite series={seriesActivite} points={pointsActivite} />
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div className="grid h-56 place-items-center">
+                <span className="text-[12px] text-muted2">{"Lecture de l’activité…"}</span>
+              </div>
+            )}
           </Bloc>
         </div>
 
