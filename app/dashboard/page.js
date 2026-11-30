@@ -362,40 +362,27 @@ export default function VueDEnsemble() {
         });
 
         if (ctx?.niveau === 'region' && !communeId) {
-          const [refCommunes, refQuartiers, refMenages] = await Promise.all([
-            supabase.from('communes').select('id, nom, code').eq('active', true).order('nom'),
-            supabase.from('quartiers').select('id, commune_id'),
-            supabase.from('menages').select('id, commune_id'),
-          ]);
-          const erreurReferentiel = [refCommunes, refQuartiers, refMenages].find(function (r) {
-            return r.error;
-          });
-          if (erreurReferentiel) {
+          // `communes_apercu` compte en base. On rapatriait auparavant
+          // toutes les lignes de `menages` pour les compter ici : une
+          // reponse PostgREST sans limite explicite est plafonnee a mille
+          // lignes, et le compte etait donc silencieusement tronque —
+          // chaque commune perdait un tiers de ses foyers, et celles dont
+          // les lignes tombaient apres la millieme affichaient zero.
+          const refCommunes = await supabase
+            .from('communes_apercu')
+            .select('id, nom, code, quartiers, menages')
+            .eq('active', true)
+            .order('nom');
+          if (refCommunes.error) {
             if (!annule) {
               setCommunes([]);
               setReferentielCharge(false);
-              setErreur(`Impossible de charger le référentiel régional : ${erreurReferentiel.error.message}`);
+              setErreur(`Impossible de charger le référentiel régional : ${refCommunes.error.message}`);
             }
             return;
           }
           if (!annule) {
-            const quartiersParCommune = (refQuartiers.data || []).reduce(function (index, quartier) {
-              index[quartier.commune_id] = (index[quartier.commune_id] || 0) + 1;
-              return index;
-            }, {});
-            const menagesParCommune = (refMenages.data || []).reduce(function (index, menage) {
-              index[menage.commune_id] = (index[menage.commune_id] || 0) + 1;
-              return index;
-            }, {});
-            setCommunes(
-              (refCommunes.data || []).map(function (commune) {
-                return {
-                  ...commune,
-                  quartiers: quartiersParCommune[commune.id] || 0,
-                  menages: menagesParCommune[commune.id] || 0,
-                };
-              }),
-            );
+            setCommunes(refCommunes.data || []);
             setReferentielCharge(true);
           }
         } else {
